@@ -1,0 +1,3 @@
+Release notes for the file processing service.
+Supports UTF-8 text statistics and CSV column summaries over TCP and REST.
+Includes live WebSocket job monitoring and SHA-256 transfer verification.

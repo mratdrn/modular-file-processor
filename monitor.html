@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>File Processing Monitor</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px; background: #121821; color: #e6edf5; font: 15px 'Segoe UI', sans-serif; }
+    main { max-width: 1100px; margin: auto; }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 20px; border-bottom: 1px solid #354252; }
+    h1 { font-size: 22px; } h2 { font-size: 17px; margin: 22px 0 12px; }
+    p, small { color: #aebdce; } #connection { color: #f2c879; }
+    .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 20px 0; }
+    .card { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 18px; border: 1px solid #354252; border-radius: 6px; background: #1b2531; color: #aebdce; }
+    .card strong { font-size: 26px; line-height: 1; color: #e6edf5; }
+    #completed-count { color: #8ce0b5; } #failed-count { color: #ff9a9a; }
+    .table-wrap { max-height: 350px; overflow: auto; border: 1px solid #354252; border-radius: 6px; }
+    table { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 620px; text-align: left; }
+    th, td { padding: 11px 14px; border-bottom: 1px solid #303d4b; font-size: 13px; overflow-wrap: anywhere; }
+    th { position: sticky; top: 0; z-index: 1; color: #aebdce; background: #1b2531; font-weight: 500; }
+    tbody tr:last-child td { border-bottom: 0; }
+    td:last-child { white-space: nowrap; color: #aebdce; }
+    .job-id { display: block; max-width: 10ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: Consolas, monospace; color: #aebdce; }
+    .status { white-space: nowrap; }
+    .status.COMPLETED { color: #8ce0b5; } .status.FAILED { color: #ff9a9a; }
+    .status.PROCESSING { color: #f2c879; }
+    #events { max-height: 190px; overflow-y: auto; padding: 4px 14px; border: 1px solid #354252; border-radius: 6px; font-size: 13px; }
+    #events > div { display: grid; grid-template-columns: 65px 95px 1fr; gap: 14px; padding: 10px 0; border-bottom: 1px solid #303d4b; }
+    #events > div:last-child { border-bottom: 0; }
+    #events time { color: #aebdce; }
+    @media(max-width: 600px) { body { padding: 12px; } header { display: block; } .cards { gap: 8px; } .card { padding: 10px; font-size: 12px; gap: 6px; } .card strong { font-size: 24px; } }
+  </style>
+</head>
+<body>
+<main>
+  <header><div><h1>File Processing Monitor</h1><p>Live job tracking</p></div><p id="connection">Connecting…</p></header>
+  <div class="cards">
+    <div class="card">Active<strong id="active-count">0</strong></div>
+    <div class="card">Completed<strong id="completed-count">0</strong></div>
+    <div class="card">Failed<strong id="failed-count">0</strong></div>
+  </div>
+  <h2>Jobs</h2><p id="empty">No jobs yet</p>
+  <div class="table-wrap"><table><thead><tr><th>Job ID</th><th>Operation</th><th>Filename</th><th>Status</th><th>Last updated</th></tr></thead><tbody id="jobs"></tbody></table></div>
+  <h2>Live events</h2><div id="events" role="log" aria-live="polite"></div>
+</main>
+<script>
+  const jobs = new Map();
+  const connection = document.getElementById('connection');
+  const eventLog = document.getElementById('events');
+  const activeStatuses = new Set(['WAITING_FOR_UPLOAD', 'READY', 'PROCESSING']);
+  const formatTime = value => new Date(value).toLocaleTimeString('en-GB');
+  const statusLabels = {WAITING_FOR_UPLOAD: 'Waiting for upload', READY: 'Ready', PROCESSING: 'Processing', COMPLETED: 'Completed', FAILED: 'Failed'};
+  function render() {
+    const all = [...jobs.values()];
+    document.getElementById('active-count').textContent = all.filter(job => activeStatuses.has(job.status)).length;
+    document.getElementById('completed-count').textContent = all.filter(job => job.status === 'COMPLETED').length;
+    document.getElementById('failed-count').textContent = all.filter(job => job.status === 'FAILED').length;
+    document.getElementById('empty').hidden = all.length > 0;
+    const rows = document.getElementById('jobs');
+    rows.replaceChildren();
+    for (const job of all.sort((a, b) => b.created_at.localeCompare(a.created_at))) {
+      const row = document.createElement('tr');
+      row.dataset.jobId = job.job_id;
+      for (const [index, value] of [job.job_id, job.operation, job.filename, statusLabels[job.status] || job.status, formatTime(job.updated_at)].entries()) {
+        const cell = document.createElement('td');
+        cell.textContent = value;
+        if (index === 0) {
+          const id = document.createElement('span');
+          id.className = 'job-id';
+          id.textContent = job.job_id;
+          cell.replaceChildren(id);
+          cell.title = job.job_id;
+        }
+        if (index === 3) {
+          cell.className = 'status ' + job.status;
+          cell.title = job.status;
+        }
+        if (index === 4) cell.title = 'Created: ' + new Date(job.created_at).toLocaleString('en-GB') + '\nLast updated: ' + new Date(job.updated_at).toLocaleString('en-GB');
+        row.appendChild(cell);
+      }
+      if (job.error) row.title = job.error.code + ': ' + job.error.message;
+      rows.appendChild(row);
+    }
+  }
+  function connect() {
+    connection.textContent = 'Connecting…';
+    const url = new URL(location.href);
+    url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.port = '{{ ws_port }}';
+    url.pathname = '/'; url.search = ''; url.hash = '';
+    const socket = new WebSocket(url);
+    socket.onopen = () => { connection.textContent = 'WebSocket connected'; };
+    socket.onmessage = event => {
+      try {
+        const data = JSON.parse(event.data);
+        if (data.event === 'snapshot') {
+          jobs.clear();
+          for (const job of data.jobs) jobs.set(job.job_id, job);
+        } else if (data.job) {
+          const previous = jobs.get(data.job.job_id);
+          if (!previous || data.job.revision > previous.revision) jobs.set(data.job.job_id, data.job);
+          const line = document.createElement('div');
+          const time = document.createElement('time');
+          time.textContent = formatTime(data.job.updated_at);
+          time.title = new Date(data.job.updated_at).toLocaleString('en-GB');
+          const id = document.createElement('span');
+          id.className = 'job-id';
+          id.textContent = data.job.job_id;
+          id.title = data.job.job_id;
+          const status = document.createElement('span');
+          status.className = 'status ' + data.job.status;
+          status.textContent = data.job.status;
+          line.title = data.event + ' | ' + data.job.filename;
+          line.append(time, id, status);
+          eventLog.prepend(line);
+          while (eventLog.children.length > 150) eventLog.lastChild.remove();
+        }
+        render();
+      } catch (error) { connection.textContent = 'Unable to read monitor data'; }
+    };
+    socket.onclose = () => { connection.textContent = 'Disconnected, reconnecting in 3 seconds'; setTimeout(connect, 3000); };
+    socket.onerror = () => { connection.textContent = 'WebSocket connection error'; };
+  }
+  connect();
+</script>
+</body>
+</html>
